@@ -6,7 +6,7 @@ Aquele `faixa 07 (1).mp3` ou `legiao_urbana-tempo perdido (Official Video).mp3` 
 `Legião Urbana - Tempo Perdido.mp3`, com artista, álbum, ano, número da faixa e capa
 gravados dentro do arquivo.
 
-Faz parte do ecossistema **Lily**, ao lado do lily.player, do lily.terminal_assistant e do lily.cleaner.
+Faz parte do ecossistema [**Lily**](https://lily-ecosystem.pages.dev), ao lado do lily.player, do lily.terminal_assistant e do lily.cleaner. **Site, demo ao vivo e download:** https://lily-ecosystem.pages.dev/#vinyl
 
 ## Como funciona
 
