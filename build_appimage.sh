@@ -77,9 +77,9 @@ Terminal=false
 Categories=AudioVideo;Audio;
 DESKTOP
 cp "$APPDIR/$APP_ID.desktop" "$APPDIR/usr/share/applications/"
-cp "$PROJECT_DIR/icones/lily_vinyl.svg" "$APPDIR/lily_vinyl.svg"
 cp "$PROJECT_DIR/icones/lily_vinyl.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/"
-ln -sfn lily_vinyl.svg "$APPDIR/.DirIcon"
+cp "$PROJECT_DIR/icones/lily_vinyl.png" "$APPDIR/lily_vinyl.png"
+ln -sfn lily_vinyl.png "$APPDIR/.DirIcon"  # o ícone do AppImage precisa ser PNG
 
 # 4. AppImage final.
 log "Gerando AppImage..."

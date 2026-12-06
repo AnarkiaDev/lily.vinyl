@@ -35,8 +35,10 @@ from visuais import Album, DiscoGirando, Estante, Vitrola, capa_gerada, pixmap_d
 try:
     from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
     TEM_AUDIO = True
-except ImportError:  # Qt sem o módulo de áudio: a estante funciona, só não toca
+    ERRO_AUDIO = ""
+except ImportError as _e:  # Qt sem o módulo de áudio: a estante funciona, só não toca
     TEM_AUDIO = False
+    ERRO_AUDIO = str(_e)
 
 NOME = "lily.vinyl"
 JA_ARRUMADA = "ja_arrumada"
@@ -1477,7 +1479,8 @@ def _diagnostico(saida: str) -> int:
     import wave
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication(sys.argv)
-    resultado = {"versao": VERSAO, "audio": TEM_AUDIO, "ok": False, "posicao_ms": 0, "duracao_ms": 0, "erro": ""}
+    resultado = {"versao": VERSAO, "audio": TEM_AUDIO, "ok": False, "posicao_ms": 0, "duracao_ms": 0,
+                 "erro": f"módulo de áudio: {ERRO_AUDIO}" if ERRO_AUDIO else ""}
     try:
         import certifi  # noqa: F401  (a busca precisa dele empacotado)
         import mutagen  # noqa: F401
