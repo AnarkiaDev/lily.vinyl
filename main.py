@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import tempfile
 from pathlib import Path
@@ -51,6 +50,7 @@ TEXTO_SITUACAO = {
     idf.CONFERIR: "⚠ Conferir",
     idf.NAO_ACHOU: "✕ Não achei",
     JA_ARRUMADA: "✓ Já arrumada",
+    idf.MANTER: "✓ Mantida",
 }
 
 
@@ -99,6 +99,23 @@ def listar_musicas(raiz: Path) -> list[Path]:
 def tempo(seg: float) -> str:
     seg = max(0, int(seg))
     return f"{seg // 60}:{seg % 60:02d}"
+
+
+def nome_artista_arquivo(s, padrao: str) -> str:
+    """
+    Artista que vai no nome do arquivo. Pastas: o artista principal.
+    'Artista - Título': todos, a não ser que os outros já estejam no título
+    ('Daft Punk - Get Lucky (feat. Pharrell Williams and Nile Rodgers)').
+    """
+    if not s.artista_album:
+        return s.artista
+    if padrao == "pastas":
+        return s.artista_album
+    extras = idf.artistas(s.artista) - idf.artistas(s.artista_album)
+    titulo = f" {idf.simples(s.titulo)} "
+    if extras and all(f" {e} " in titulo for e in extras):
+        return s.artista_album
+    return s.artista
 
 
 def _completar_e_capa(s):
@@ -582,7 +599,9 @@ class AbaArrumar(QWidget):
         item["situacao"] = res.situacao
         item["marcado"] = res.situacao == idf.CERTEZA
         self._calcular_destino(i)
-        if self._ja_arrumada(item):
+        if res.situacao == idf.MANTER:
+            item["destino"] = item["info"].caminho  # fica como está
+        elif self._ja_arrumada(item):
             item["situacao"] = JA_ARRUMADA
             item["marcado"] = False
         self._pintar_linha(i)
@@ -596,10 +615,16 @@ class AbaArrumar(QWidget):
         n = len(self.itens)
         if n:
             certeza = sum(1 for x in self.itens if x["situacao"] in (idf.CERTEZA, MANUAL))
-            prontas = sum(1 for x in self.itens if x["situacao"] == JA_ARRUMADA)
-            texto = f"Pronto! {n} música{'s' if n > 1 else ''}: achei {certeza} com certeza"
+            prontas = sum(1 for x in self.itens if x["situacao"] in (JA_ARRUMADA, idf.MANTER))
+            partes = []
+            if certeza:
+                partes.append(f"{certeza} pra arrumar")
             if prontas:
-                texto += f", {prontas} já estavam arrumadas"
+                partes.append(f"{prontas} já estão certas" if prontas > 1 else "1 já está certa")
+            conferir = sum(1 for x in self.itens if x["situacao"] in (idf.CONFERIR, idf.NAO_ACHOU))
+            if conferir:
+                partes.append(f"{conferir} pra você olhar")
+            texto = f"Pronto! {n} música{'s' if n > 1 else ''}: " + ", ".join(partes)
             self.rotulo_status.setText(texto + ".")
         self._atualizar_rodape()
 
@@ -610,7 +635,9 @@ class AbaArrumar(QWidget):
         if not self.gravar_info.isChecked() or info.caminho.suffix.lower() not in etiquetas.GRAVAVEIS:
             return True
         return (info.titulo == s.titulo and info.artista == s.artista
-                and (info.album == s.album or not s.album) and (info.tem_capa or not item["capa"]))
+                and (info.album == s.album or not s.album)
+                and (info.ano == s.ano or not s.ano or not info.album)
+                and (info.tem_capa or not item["capa"]))
 
     def _calcular_destino(self, i: int):
         item = self.itens[i]
@@ -618,12 +645,14 @@ class AbaArrumar(QWidget):
         if s is None or self.raiz is None:
             item["destino"] = item["info"].caminho
             return
-        artista = s.artista
-        tem_feat = re.search(r"\b(feat|ft|part)\b\.?", s.titulo, re.IGNORECASE)
-        if s.artista_album and (self.padrao.currentData() == "pastas" or tem_feat):
-            artista = s.artista_album  # artista principal (as participações já estão no título)
-        item["destino"] = org.caminho_novo(self.raiz, item["info"].caminho, artista, s.titulo, s.album,
-                                           s.faixa, self.padrao.currentData())
+        artista = nome_artista_arquivo(s, self.padrao.currentData())
+        origem = item["info"].caminho
+        destino = org.caminho_novo(self.raiz, origem, artista, s.titulo, s.album, s.faixa, self.padrao.currentData())
+        jeito_completo = f"{s.artista} - {s.titulo}"  # o nome atual já é 'todos os artistas - título'?
+        if destino.parent == origem.parent and idf.solto(origem.stem) in (idf.solto(destino.stem),
+                                                                          idf.solto(jeito_completo)):
+            destino = origem  # só mudaria vírgula, '_' ou maiúscula: deixa o nome como está
+        item["destino"] = destino
 
     def _icone(self, item: dict) -> QIcon:
         pm = pixmap_de_bytes(item["capa"], 42)
@@ -655,7 +684,7 @@ class AbaArrumar(QWidget):
         sit = item["situacao"]
         self.arvore.blockSignals(True)
         linha.setIcon(0, self._icone(item))
-        pode = sit not in (PROCURANDO, idf.NAO_ACHOU, JA_ARRUMADA)
+        pode = sit not in (PROCURANDO, idf.NAO_ACHOU, JA_ARRUMADA, idf.MANTER)
         flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
         if pode:
             flags |= Qt.ItemFlag.ItemIsUserCheckable
@@ -676,7 +705,7 @@ class AbaArrumar(QWidget):
         linha.setText(3, texto)
         motivo = item["res"].motivo if item["res"] else ""
         linha.setToolTip(3, motivo or texto)
-        cor_sit = {idf.CERTEZA: c["sucesso"], MANUAL: c["sucesso"], JA_ARRUMADA: c["suave"],
+        cor_sit = {idf.CERTEZA: c["sucesso"], MANUAL: c["sucesso"], JA_ARRUMADA: c["suave"], idf.MANTER: c["suave"],
                    idf.CONFERIR: c["conferir_texto"], idf.NAO_ACHOU: c["perigo"]}.get(sit, c["suave"])
         linha.setForeground(3, QColor(cor_sit))
         linha.setForeground(2, QColor(c["destaque"] if pode else c["suave"]))
@@ -690,7 +719,7 @@ class AbaArrumar(QWidget):
         if self.filtro == "todas":
             return True
         if self.filtro == idf.CERTEZA:
-            return sit in (idf.CERTEZA, MANUAL, JA_ARRUMADA)
+            return sit in (idf.CERTEZA, MANUAL, JA_ARRUMADA, idf.MANTER)
         return sit == self.filtro
 
     def _filtrar(self, chave: str):
@@ -708,7 +737,7 @@ class AbaArrumar(QWidget):
         for x in self.itens:
             s = x["situacao"]
             n["todas"] += 1
-            if s in (idf.CERTEZA, MANUAL, JA_ARRUMADA):
+            if s in (idf.CERTEZA, MANUAL, JA_ARRUMADA, idf.MANTER):
                 n[idf.CERTEZA] += 1
             elif s in n:
                 n[s] += 1
@@ -741,7 +770,7 @@ class AbaArrumar(QWidget):
 
     def marcados(self) -> list[int]:
         return [i for i, x in enumerate(self.itens)
-                if x["marcado"] and x["escolha"] is not None and x["situacao"] not in (PROCURANDO, JA_ARRUMADA)]
+                if x["marcado"] and x["escolha"] is not None and x["situacao"] not in (PROCURANDO, JA_ARRUMADA, idf.MANTER)]
 
     def _atualizar_rodape(self):
         n = len(self.marcados())
@@ -766,7 +795,7 @@ class AbaArrumar(QWidget):
 
     def _recalcular(self):
         for i, item in enumerate(self.itens):
-            if item["situacao"] == PROCURANDO:
+            if item["situacao"] in (PROCURANDO, idf.MANTER):
                 continue
             self._calcular_destino(i)
             if item["situacao"] == JA_ARRUMADA and not self._ja_arrumada(item):

@@ -36,6 +36,7 @@ CAPAS = "https://coverartarchive.org"
 CERTEZA = "certeza"      # achou e bate com o arquivo
 CONFERIR = "conferir"    # achou algo, mas vale você olhar
 NAO_ACHOU = "nao_achou"  # não deu pra saber
+MANTER = "manter"        # o arquivo já diz o que é e a internet não tem nada melhor
 
 
 @dataclass
@@ -77,6 +78,9 @@ _LIXO = [
     r"\((?:[^)]*\b(?:official|oficial|clipe|clip|video|vídeo|lyrics?|letra|"
     r"legendad[oa]|audio|áudio|hd|hq|4k|visualizer|ao vivo oficial)\b[^)]*)\)",
     r"\(\s*\d+\s*\)",                                  # (1), (2): cópias
+    r"[\(\[]\s*prod\.?\b[^\)\]]*[\)\]]",                  # (prod.EF), [Prod. X]
+    r"\((?:[^)]*\b(?:animação|animacao|com legenda|edit|mashup|read desc|bonda álbum)\b[^)]*)\)+",
+    r"\s-\s*edit\s*-",
     r"\b(?:official|oficial)\s+(?:music\s+)?(?:video|vídeo|audio|áudio)\b",
     r"\bwww\.\S+|\S+\.(?:com|net|org)(?:\.br)?\b",     # sites de download
 ]
@@ -136,6 +140,13 @@ def normalizar(texto: str, parenteses: bool = False) -> str:
     texto = re.sub(r"[^a-z0-9]+", " ", texto)
     texto = re.sub(r"^the\s+", "", texto.strip())
     return texto.strip()
+
+
+def simples(texto: str) -> str:
+    """Só minúsculas, sem acento e sem pontuação (não corta nada, nem o 'feat.')."""
+    texto = unicodedata.normalize("NFKD", texto or "")
+    texto = "".join(c for c in texto if not unicodedata.combining(c)).lower()
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", re.sub(r"['’`´]", "", texto)).split())
 
 
 def parecido(a: str, b: str) -> float:
@@ -271,9 +282,14 @@ def _sugestoes(gravacoes: list[dict], titulo: str, artista: str, duracao: float)
     saida: list[Sugestao] = []
     ordens: list[tuple] = []
     for g in gravacoes:
-        nome_artista = "".join(
-            (c.get("name", "") + c.get("joinphrase", "")) for c in g.get("artist-credit", [])
-        ).strip()
+        nome_artista = ""
+        for c in g.get("artist-credit", []):
+            nome_artista += c.get("name", "")
+            juncao = c.get("joinphrase", "")
+            if re.search(r"\bprod", juncao, re.IGNORECASE):
+                break  # 'MC VV prod. EF': o produtor não é artista
+            nome_artista += juncao
+        nome_artista = nome_artista.strip()
         nota = _nota(g.get("title", ""), nome_artista, (g.get("length") or 0) / 1000,
                      g.get("score", 0) / 100, titulo, artista, duracao)
 
@@ -430,6 +446,45 @@ def completar_youtube(s: Sugestao) -> Sugestao:
     return s
 
 
+_JUNCOES = re.compile(r"\s*(?:,|&|;|/|\+| e | and | x | vs\.? | feat\.?| ft\.?| part\.?| com )\s*", re.IGNORECASE)
+
+
+def artistas(texto: str) -> set[str]:
+    """'1nonly e Freddie Dredd' e '1nonly, Freddie Dredd' viram o mesmo conjunto."""
+    return {normalizar(p) for p in _JUNCOES.split(texto or "") if normalizar(p)}
+
+
+def solto(texto: str) -> str:
+    """Comparação bem frouxa: ignora pontuação, acentos, espaços, '_' e as palavras que juntam artistas."""
+    t = re.sub(r"\b(?:e|and|x|feat|ft|part|com|vs)\b", " ", normalizar(texto, True))
+    return t.replace(" ", "")
+
+
+def respeitar_arquivo(info: InfoLocal, s: Sugestao) -> Sugestao:
+    """
+    Se o que já está dentro do arquivo é a mesma música que a internet achou,
+    fica do jeito que você escreveu: '1nonly e Freddie Dredd' não vira '1nonly, Freddie Dredd',
+    'QUEM?' não vira 'Quem'. A internet só completa o que falta (álbum, ano, faixa, capa).
+    """
+    if not info.titulo or not info.artista:
+        return s
+    mesmo_titulo = normalizar(limpar_nome(info.titulo, False), True) == normalizar(limpar_nome(s.titulo, False), True)
+    a_arq, a_net = artistas(info.artista), artistas(s.artista)
+    mesmo_artista = bool(a_arq) and (a_arq == a_net or a_arq <= a_net or a_net <= a_arq)
+    if not (mesmo_titulo and mesmo_artista):
+        return s
+    s.titulo, s.artista = info.titulo, info.artista
+    if info.artista_album:
+        s.artista_album = info.artista_album
+    elif len(a_arq) > 1 and not re.search(r"\b(feat|ft|part)\b", s.titulo, re.IGNORECASE):
+        s.artista_album = ""  # vários artistas no nome: a pasta leva o nome completo, como você escreveu
+    if info.album:
+        s.album = info.album
+        s.ano = info.ano or s.ano
+        s.faixa = info.faixa or s.faixa
+    return s
+
+
 def identificar(info: InfoLocal, usar_internet: bool = True) -> Resultado:
     """Descobre a música. Não lança erro: problemas viram 'motivo'."""
     nome = info.caminho.stem
@@ -483,8 +538,19 @@ def identificar(info: InfoLocal, usar_internet: bool = True) -> Resultado:
         if achadas and achadas[0].nota >= 0.9:
             pronto = True
             break
-    # 2º MusicBrainz, como segunda opinião quando o YouTube não teve certeza
-    for a, t in ([] if pronto else ordem[:3]):
+    # 2º MusicBrainz, como segunda opinião só quando o YouTube não achou nada parecido
+    # (ele é bem mais lento: no máximo 1 pedido por segundo)
+    if melhores and max(x.nota for x in melhores) >= 0.8:
+        pronto = True
+    tem_info = bool(tit_tag and art_tag)
+    if tem_info and not pronto and (melhores or not erro_rede):
+        # O arquivo já diz o que é e o YouTube Music não conhece a música (comum em
+        # lançamento independente). Melhor deixar como está do que chutar pelo MusicBrainz.
+        proprio = Sugestao(titulo=info.titulo, artista=info.artista, artista_album=info.artista_album,
+                           album=info.album, ano=info.ano, faixa=info.faixa, nota=0.9, origem="arquivo")
+        return Resultado(MANTER, proprio, [proprio] + melhores[:5],
+                         "Não está no YouTube Music. O arquivo já tem nome e informações: fica como está.")
+    for a, t in ([] if pronto else ordem[:2]):
         base = f"recording:{_termos(t)}" + (f" AND artist:{_termos(a)}" if a else "")
         # 1º só lançamentos oficiais fora de coletâneas e shows (músicas famosas têm
         # centenas de gravações piratas ao vivo); se não achar, busca em tudo.
@@ -527,6 +593,12 @@ def identificar(info: InfoLocal, usar_internet: bool = True) -> Resultado:
 
     if melhores and melhores[0].fonte == "youtube":
         completar_youtube(melhores[0])
+    if melhores:
+        respeitar_arquivo(info, melhores[0])
+    if melhores and not any(a for a, _ in ordem) and melhores[0].fonte == "musicbrainz":
+        # sem saber o artista, o MusicBrainz só chuta: mostra como opção, sem sugerir
+        return Resultado(NAO_ACHOU, None, melhores[:6],
+                         "Não achei com segurança (o nome não diz o artista). Dê dois cliques pra ver as opções.")
     if melhores and melhores[0].nota >= 0.9:
         return Resultado(CERTEZA, melhores[0], melhores[:6], "")
     if melhores and melhores[0].nota >= 0.7:
