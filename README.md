@@ -1,0 +1,80 @@
+# lily.vinyl
+
+Arruma a pasta de músicas bagunçada e mostra a coleção como uma estante de discos.
+
+Aquele `faixa 07 (1).mp3` ou `legiao_urbana-tempo perdido (Official Video).mp3` vira
+`Legião Urbana - Tempo Perdido.mp3`, com artista, álbum, ano, número da faixa e capa
+gravados dentro do arquivo.
+
+Faz parte do ecossistema **Lily**, ao lado do lily.player, do lily.terminal_assistant e do lily.cleaner.
+
+## Como funciona
+
+**Aba Arrumar**
+- Escolha (ou arraste) a pasta das músicas. Subpastas entram também.
+- Para cada música, o app lê o que já está no arquivo (nome e informações internas)
+  e confirma no [MusicBrainz](https://musicbrainz.org), uma base aberta de músicas,
+  comparando também a **duração** pra achar a versão certa (estúdio, não ao vivo ou remix).
+  A capa vem do [Cover Art Archive](https://coverartarchive.org).
+- Você vê o **antes e depois** de cada uma:
+  - ✓ **Achei**: bate com o arquivo; já vem marcada.
+  - ⚠ **Conferir** (linha amarela): achou algo parecido; vem desmarcada pra você olhar.
+  - ✕ **Não achei**: dê dois cliques pra preencher ou procurar de novo.
+- Dois cliques em qualquer música abrem a correção: outras opções encontradas,
+  campos editáveis e uma nova busca com o que você digitar.
+- Dois jeitos de nomear: `Artista - Título` (na mesma pasta) ou
+  `Artista / Álbum / 01 - Título` (organiza em pastas).
+- **Arrumar** pede confirmação e **Desfazer última arrumação** volta nomes,
+  informações e capas ao que eram.
+
+**Aba Biblioteca**
+- A coleção numa estante de madeira, por álbum ou por artista, com busca.
+- Passou o mouse, o disco sai da capa e gira. Clicou, o álbum abre numa vitrola:
+  o disco gira com a música e o braço anda conforme ela toca.
+
+## Segurança
+
+- Nenhuma música é apagada e nenhum arquivo é sobrescrito: nomes repetidos viram `Nome (2)`.
+- Antes de mudar, o app guarda o nome antigo, as informações antigas e a capa antiga.
+- Um erro numa música não para as outras; ele aparece no relatório no fim.
+- Nada é enviado da sua pasta: a busca manda só artista, título e duração.
+
+## Formatos
+
+mp3, flac, ogg, opus e m4a: renomeia e grava capa e informações.
+wav, wma e aac: só renomeia.
+
+## Rodar pelo código
+
+```bash
+python3 -m pip install -r requirements.txt
+python3 main.py
+```
+
+Outros comandos (não mexem em arquivo nenhum):
+
+```bash
+python3 main.py --buscar "Pitty - Me Adora"     # mostra o que o app acharia
+python3 main.py --diagnostico resultado.json    # teste do som (usado no build)
+python3 main.py --versao
+```
+
+## Onde ficam os dados
+
+| | Linux | Windows |
+|---|---|---|
+| Preferências e histórico (desfazer) | `~/.config/lily/vinyl` | `%APPDATA%\Lily\vinyl` |
+| Capas e buscas em cache (pode apagar) | `~/.cache/lily/vinyl` | `%LOCALAPPDATA%\Lily\vinyl` |
+
+## Build
+
+- **Linux:** `./build_appimage.sh` gera `dist/Lily-Vinyl-<versão>-x86_64.AppImage`.
+- **Windows e Linux no GitHub:** o workflow `.github/workflows/build.yml` gera
+  `Lily-Vinyl-Windows.exe` e `Lily-Vinyl-Linux-x86_64.AppImage` e testa se cada um abre e lê áudio.
+
+O som usa o próprio Qt (FFmpeg embutido), então não precisa de VLC instalado.
+
+## Créditos
+
+Dados de músicas: MusicBrainz (CC0). Capas: Cover Art Archive.
+Feito por Anarkia.

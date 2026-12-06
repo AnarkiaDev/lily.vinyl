@@ -1,0 +1,106 @@
+name: Build
+
+# Gera o lily.vinyl para Linux (AppImage) e Windows (.exe).
+# Os arquivos ficam como "artifacts" da execução; a release é criada à parte.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "*.py"
+      - "icones/**"
+      - "requirements.txt"
+      - "build_appimage.sh"
+      - ".github/workflows/build.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  VERSION: "1.0.0"
+
+jobs:
+  linux:
+    name: Gerar AppImage (Linux)
+    # Ubuntu 22.04 de propósito: AppImage feito numa glibc mais antiga roda
+    # em mais distribuições.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Dependências do sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfuse2 file desktop-file-utils \
+            libxcb-cursor0 libxkbcommon-x11-0 libegl1 libpulse0
+      - name: Testes rápidos
+        run: |
+          python -m pip install -r requirements.txt
+          python -m py_compile *.py
+          python -c "import identificar as i; assert i.palpite_do_nome('07 - legiao_urbana-tempo perdido (Official Video) (1)') == ('legiao urbana', 'tempo perdido'); assert i.palpite_do_nome('faixa 07 (1)') == ('', ''); print('ok')"
+      - name: Baixar o appimagetool
+        run: |
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          echo "APPIMAGETOOL=$PWD/appimagetool" >> "$GITHUB_ENV"
+          echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
+      - name: Gerar o AppImage
+        env:
+          PYTHON_BIN: python
+          ARCH: x86_64
+        run: bash build_appimage.sh
+      - name: Conferir se o AppImage abre e lê áudio
+        run: |
+          mkdir -p saida
+          cp dist/Lily-Vinyl-*-x86_64.AppImage saida/Lily-Vinyl-Linux-x86_64.AppImage
+          QT_QPA_PLATFORM=offscreen ./saida/Lily-Vinyl-Linux-x86_64.AppImage --diagnostico diag.json || true
+          cat diag.json
+          python -c "import json,sys; d=json.load(open('diag.json')); sys.exit(0 if d['ok'] else 1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lily-Vinyl-Linux
+          path: saida/Lily-Vinyl-Linux-x86_64.AppImage
+
+  windows:
+    name: Gerar .exe (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Instalar dependências
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install pyinstaller -r requirements.txt
+      - name: Gerar o executável
+        run: >
+          pyinstaller --noconfirm --clean --onefile --windowed
+          --name Lily-Vinyl
+          --icon icones/lily_vinyl.ico
+          --add-data "icones/lily_vinyl.svg;icones"
+          --add-data "icones/lily_vinyl.png;icones"
+          --collect-data certifi
+          --exclude-module tkinter
+          main.py
+      - name: Conferir se o .exe abre e lê áudio
+        shell: pwsh
+        run: |
+          Start-Process -FilePath dist\Lily-Vinyl.exe -ArgumentList "--diagnostico","diag.json" -Wait
+          Get-Content diag.json
+          python -c "import json,sys; d=json.load(open('diag.json', encoding='utf-8')); sys.exit(0 if d['ok'] else 1)"
+      - name: Nome fixo
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force saida | Out-Null
+          Copy-Item dist\Lily-Vinyl.exe saida\Lily-Vinyl-Windows.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lily-Vinyl-Windows
+          path: saida/Lily-Vinyl-Windows.exe
