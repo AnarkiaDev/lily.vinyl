@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -98,6 +99,12 @@ def listar_musicas(raiz: Path) -> list[Path]:
 def tempo(seg: float) -> str:
     seg = max(0, int(seg))
     return f"{seg // 60}:{seg % 60:02d}"
+
+
+def _completar_e_capa(s):
+    """Em segundo plano: ano e nº da faixa (YouTube Music) e a capa."""
+    s = idf.completar_youtube(s)
+    return s, idf.baixar_capa(s)
 
 
 class FundoDelegate(QStyledItemDelegate):
@@ -281,7 +288,8 @@ class DialogoEditar(QDialog):
         self.lista.clear()
         self._opcoes = list(opcoes)
         for s in self._opcoes:
-            origem = {"arquivo": " · do nome do arquivo", "internet": ""}.get(s.origem, "")
+            origem = {"arquivo": " · do nome do arquivo"}.get(s.origem, "")
+            origem = origem or {"youtube": " · YouTube Music", "musicbrainz": " · MusicBrainz"}.get(s.fonte, "")
             QListWidgetItem(f"{s.rotulo()}{origem}", self.lista)
         if not self._opcoes:
             vazio = QListWidgetItem("Nenhuma opção. Digite os dados acima ou clique em “Procurar com o que digitei”.")
@@ -297,14 +305,20 @@ class DialogoEditar(QDialog):
             self.campos[chave].setText(getattr(s, chave))
         self._mostrar_capa(None)
         if s.origem == "internet":
-            t = Tarefa(idf.baixar_capa, s, com_progresso=False)
-            t.pronto.connect(lambda dados, s=s: self._capa_chegou(s, dados))
+            t = Tarefa(_completar_e_capa, s, com_progresso=False)
+            t.pronto.connect(lambda r, s=s: self._capa_chegou(s, r))
             t.finished.connect(t.deleteLater)
             self._t_capa = t
             t.start()
 
-    def _capa_chegou(self, s, dados):
-        if s is self._sugestao_base and isinstance(dados, bytes):
+    def _capa_chegou(self, s, r):
+        if s is not self._sugestao_base or not isinstance(r, tuple):
+            return
+        completa, dados = r
+        for chave in ("ano", "faixa"):  # o YouTube Music só diz ano e nº da faixa abrindo o álbum
+            if not self.campos[chave].text().strip() and getattr(completa, chave):
+                self.campos[chave].setText(getattr(completa, chave))
+        if isinstance(dados, bytes):
             self._mostrar_capa(dados)
 
     def _buscar(self):
@@ -336,7 +350,11 @@ class DialogoEditar(QDialog):
             titulo=t, artista=a, album=self.campos["album"].text().strip(),
             ano=self.campos["ano"].text().strip()[:4], faixa=self.campos["faixa"].text().strip(),
             id_grupo=base.id_grupo if mesmos_ids else "", id_lancamento=base.id_lancamento if mesmos_ids else "",
-            nota=1.0, origem="internet" if mesmos_ids else "manual")
+            nota=1.0, origem="internet" if mesmos_ids else "manual",
+            fonte=base.fonte if mesmos_ids else "", id_album_yt=base.id_album_yt if mesmos_ids else "",
+            capa_url=base.capa_url if mesmos_ids else "",
+            artista_album=base.artista_album if mesmos_ids and
+            idf.normalizar(base.artista) == idf.normalizar(a) else "")
         self.accept()
 
     def done(self, r):
@@ -601,8 +619,9 @@ class AbaArrumar(QWidget):
             item["destino"] = item["info"].caminho
             return
         artista = s.artista
-        if self.padrao.currentData() == "pastas" and s.artista_album:
-            artista = s.artista_album  # pasta do artista principal, sem "feat."
+        tem_feat = re.search(r"\b(feat|ft|part)\b\.?", s.titulo, re.IGNORECASE)
+        if s.artista_album and (self.padrao.currentData() == "pastas" or tem_feat):
+            artista = s.artista_album  # artista principal (as participações já estão no título)
         item["destino"] = org.caminho_novo(self.raiz, item["info"].caminho, artista, s.titulo, s.album,
                                            s.faixa, self.padrao.currentData())
 
@@ -1330,6 +1349,7 @@ def _diagnostico(saida: str) -> int:
     try:
         import certifi  # noqa: F401  (a busca precisa dele empacotado)
         import mutagen  # noqa: F401
+        import ytmusicapi  # noqa: F401
         resultado["modulos"] = True
     except ImportError as e:
         resultado["erro"] = f"faltou módulo: {e}"

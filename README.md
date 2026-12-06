@@ -13,9 +13,13 @@ Faz parte do ecossistema **Lily**, ao lado do lily.player, do lily.terminal_assi
 **Aba Arrumar**
 - Escolha (ou arraste) a pasta das músicas. Subpastas entram também.
 - Para cada música, o app lê o que já está no arquivo (nome e informações internas)
-  e confirma no [MusicBrainz](https://musicbrainz.org), uma base aberta de músicas,
-  comparando também a **duração** pra achar a versão certa (estúdio, não ao vivo ou remix).
-  A capa vem do [Cover Art Archive](https://coverartarchive.org).
+  e procura primeiro no **YouTube Music**, comparando nome, artista e **duração**
+  pra achar a versão certa (estúdio, não ao vivo ou remix). Abre o álbum pra saber
+  ano, número da faixa e a capa grande.
+- Quando o YouTube Music não tem certeza, pede uma segunda opinião ao
+  [MusicBrainz](https://musicbrainz.org), uma base aberta de músicas
+  (capas do [Cover Art Archive](https://coverartarchive.org)).
+  Na correção, cada opção mostra de onde veio.
 - Você vê o **antes e depois** de cada uma:
   - ✓ **Achei**: bate com o arquivo; já vem marcada.
   - ⚠ **Conferir** (linha amarela): achou algo parecido; vem desmarcada pra você olhar.
@@ -38,6 +42,8 @@ Faz parte do ecossistema **Lily**, ao lado do lily.player, do lily.terminal_assi
 - Antes de mudar, o app guarda o nome antigo, as informações antigas e a capa antiga.
 - Um erro numa música não para as outras; ele aparece no relatório no fim.
 - Nada é enviado da sua pasta: a busca manda só artista, título e duração.
+- A busca no YouTube Music usa a biblioteca [ytmusicapi](https://github.com/sigma67/ytmusicapi),
+  que não é oficial. Se o YouTube mudar algo e ela parar, o app continua com o MusicBrainz.
 
 ## Formatos
 
@@ -76,5 +82,6 @@ O som usa o próprio Qt (FFmpeg embutido), então não precisa de VLC instalado.
 
 ## Créditos
 
-Dados de músicas: MusicBrainz (CC0). Capas: Cover Art Archive.
+Dados de músicas: YouTube Music (via ytmusicapi) e MusicBrainz (CC0).
+Capas: YouTube Music e Cover Art Archive.
 Feito por Anarkia.

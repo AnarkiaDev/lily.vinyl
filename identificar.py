@@ -2,8 +2,9 @@
 # -*- coding: utf-8 -*-
 """
 Descobre qual é a música: primeiro pelo que já está no arquivo (informações
-internas e nome), depois confirmando no MusicBrainz, uma base aberta e
-gratuita de músicas. A capa vem do Cover Art Archive.
+internas e nome), depois confirmando no YouTube Music e, quando ele não tiver
+certeza, no MusicBrainz (base aberta de músicas). A capa vem do YouTube Music
+ou do Cover Art Archive.
 
 Nada aqui mexe nos arquivos: só lê e pergunta.
 """
@@ -49,6 +50,9 @@ class Sugestao:
     id_lancamento: str = ""  # release do MusicBrainz (capa reserva)
     nota: float = 0.0
     origem: str = ""        # "internet", "arquivo" ou "manual"
+    fonte: str = ""         # "youtube" ou "musicbrainz" (quando veio da internet)
+    id_album_yt: str = ""   # álbum no YouTube Music (pra ano, nº da faixa e capa)
+    capa_url: str = ""
 
     def rotulo(self) -> str:
         partes = [f"{self.artista} - {self.titulo}"]
@@ -87,12 +91,13 @@ _GENERICOS = re.compile(
 _FEAT = re.compile(r"\s*[\(\[]?\s*\b(?:feat|ft|featuring|part)\b\.?\s.*$", re.IGNORECASE)
 
 
-def limpar_nome(nome: str) -> str:
+def limpar_nome(nome: str, tirar_numero: bool = True) -> str:
     """'07 - legiao_urbana-tempo perdido (Official Video) (1)' -> 'legiao urbana-tempo perdido'."""
     s = nome.replace("_", " ")
     for padrao in _LIXO:
         s = re.sub(padrao, " ", s, flags=re.IGNORECASE)
-    s = _NUMERO_INICIO.sub("", s, count=1)
+    if tirar_numero:
+        s = _NUMERO_INICIO.sub("", s, count=1)
     s = re.sub(r"\s+", " ", s).strip(" -._")
     return s
 
@@ -110,7 +115,7 @@ def palpite_do_nome(nome_sem_ext: str) -> tuple[str, str]:
     for sep in (" - ", " – ", " — ", " -", "- ", " ~ ", " | "):
         if sep in s:
             a, t = s.split(sep, 1)
-            a, t = a.strip(" -"), limpar_nome(t)
+            a, t = a.strip(" -"), limpar_nome(t, tirar_numero=False)  # '777-666' é nome de música
             if a and t:
                 return a, t
     if s.count("-") == 1:  # 'artista-titulo' sem espaços
@@ -223,6 +228,45 @@ def _peso_lancamento(rel: dict) -> tuple:
     return (p_status, p_vivo, p_sec, p_tipo, ano)
 
 
+_ALTERNATIVAS = ("live", "ao vivo", "acoustic", "acústico", "remix", "demo", "mix", "video", "vídeo",
+                 "instrumental", "karaoke", "cover", "sped up", "slowed", "8d")
+
+
+def _nota(titulo_c: str, artista_c: str, dur_c: float, conf_fonte: float,
+          titulo: str, artista: str, duracao: float) -> float:
+    """Quanto um candidato (da internet) bate com a música do arquivo: 0 a 1."""
+    sim_t = parecido(titulo_c, titulo)
+    sim_a = None
+    if artista:
+        # 'Daft Punk, Pharrell Williams' também vale pra quem procurou 'Daft Punk'
+        partes = [p_ for p_ in re.split(r"\s*(?:,|&|;| e | and | x | feat\.?| ft\.?)\s*", artista_c) if p_]
+        sim_a = max([parecido(artista_c, artista)]
+                    + [parecido(partes[0], artista)] * bool(partes)
+                    + [0.9 * parecido(p_, artista) for p_ in partes[1:]])
+    if duracao and dur_c:
+        dif = abs(duracao - dur_c)
+        sim_d = 1.0 if dif <= 3 else 0.8 if dif <= 8 else 0.4 if dif <= 20 else 0.0
+    else:
+        sim_d = None
+    if sim_a is None:
+        # sem artista: o nome e a duração precisam carregar tudo, e nunca dá "certeza"
+        nota = 0.55 * sim_t + 0.25 * (sim_d if sim_d is not None else 0.5) + 0.2 * conf_fonte
+        nota = min(nota, 0.84)
+    else:
+        nota = 0.45 * sim_t + 0.35 * sim_a + 0.1 * conf_fonte
+        nota += 0.1 * (sim_d if sim_d is not None else 0.5)
+        if sim_d == 0.0:
+            nota -= 0.08  # versão bem diferente (ao vivo, remix...)
+    # nome idêntico ganha um empurrão (evita 'Só os Locos Sabem' no lugar de 'Loucos')
+    if normalizar(titulo_c, True) == normalizar(titulo, True):
+        nota += 0.03
+    elif sim_t == 1.0:
+        nota -= 0.04  # mesmo nome mas com '(remix)', '(Drumless Edition)'... que você não tinha
+    if sim_a == 1.0:
+        nota += 0.03
+    return max(0.0, min(nota, 1.0))
+
+
 def _sugestoes(gravacoes: list[dict], titulo: str, artista: str, duracao: float) -> list[Sugestao]:
     saida: list[Sugestao] = []
     ordens: list[tuple] = []
@@ -230,34 +274,8 @@ def _sugestoes(gravacoes: list[dict], titulo: str, artista: str, duracao: float)
         nome_artista = "".join(
             (c.get("name", "") + c.get("joinphrase", "")) for c in g.get("artist-credit", [])
         ).strip()
-        sim_t = parecido(g.get("title", ""), titulo)
-        sim_a = parecido(nome_artista, artista) if artista else None
-        nota_mb = g.get("score", 0) / 100
-        comprimento = (g.get("length") or 0) / 1000
-        if duracao and comprimento:
-            dif = abs(duracao - comprimento)
-            sim_d = 1.0 if dif <= 3 else 0.8 if dif <= 8 else 0.4 if dif <= 20 else 0.0
-        else:
-            sim_d = None
-
-        if sim_a is None:
-            # sem artista: o nome e a duração precisam carregar tudo, e nunca dá "certeza"
-            nota = 0.55 * sim_t + 0.25 * (sim_d if sim_d is not None else 0.5) + 0.2 * nota_mb
-            nota = min(nota, 0.84)
-        else:
-            nota = 0.45 * sim_t + 0.35 * sim_a + 0.1 * nota_mb
-            nota += 0.1 * (sim_d if sim_d is not None else 0.5)
-            if sim_d == 0.0:
-                nota -= 0.08  # versão bem diferente (ao vivo, remix...)
-
-        # nome idêntico ganha um empurrão (evita 'Só os Locos Sabem' no lugar de 'Loucos')
-        if normalizar(g.get("title", ""), True) == normalizar(titulo, True):
-            nota += 0.03
-        elif sim_t == 1.0:
-            nota -= 0.04  # mesmo nome mas com '(remix)', '(Drumless Edition)'... que você não tinha
-        if artista and normalizar(nome_artista) == normalizar(artista):
-            nota += 0.03
-        nota = min(nota, 1.0)
+        nota = _nota(g.get("title", ""), nome_artista, (g.get("length") or 0) / 1000,
+                     g.get("score", 0) / 100, titulo, artista, duracao)
 
         lancamentos = sorted(g.get("releases") or [], key=_peso_lancamento)
         rel = lancamentos[0] if lancamentos else {}
@@ -271,9 +289,7 @@ def _sugestoes(gravacoes: list[dict], titulo: str, artista: str, duracao: float)
         ano = min(anos) if anos else ""
         versao = " ".join(((g.get("disambiguation") or ""), (g.get("title") or ""),
                            (rel.get("title") or ""))).lower()
-        alternativas = ("live", "ao vivo", "acoustic", "acústico", "remix", "demo", "mix", "video", "vídeo",
-                        "instrumental", "karaoke", "cover")
-        ao_vivo = 1 if g.get("video") or any(p in versao for p in alternativas) else 0
+        ao_vivo = 1 if g.get("video") or any(p in versao for p in _ALTERNATIVAS) else 0
         ordem_rel = (ao_vivo,) + (_peso_lancamento(rel) if rel else (9, 9, 9, 9, "9999"))
         creditos = g.get("artist-credit") or [{}]
         saida.append(Sugestao(
@@ -287,6 +303,7 @@ def _sugestoes(gravacoes: list[dict], titulo: str, artista: str, duracao: float)
             id_lancamento=rel.get("id", ""),
             nota=round(nota, 3),
             origem="internet",
+            fonte="musicbrainz",
         ))
         ordens.append(ordem_rel)
     # entre as gravações quase empatadas, prefere a versão de estúdio no álbum oficial
@@ -305,6 +322,112 @@ def _sugestoes(gravacoes: list[dict], titulo: str, artista: str, duracao: float)
             vistas.add(k)
             unicas.append(s)
     return unicas[:6]
+
+
+# ------------------------------------------------------------ YouTube Music
+# Busca pela mesma porta que o site do YouTube Music usa (biblioteca ytmusicapi).
+# Não é uma API oficial: se o YouTube mudar algo e ela quebrar, o app segue só com o MusicBrainz.
+
+_yt = None
+_trava_yt = threading.Lock()
+_CONTAGEM = re.compile(r"\d.*(?:vezes|views|plays|visualiza)", re.IGNORECASE)
+
+
+def _cliente_yt():
+    global _yt
+    if _yt is None:
+        from ytmusicapi import YTMusic
+        _yt = YTMusic(language="pt")
+    return _yt
+
+
+def _cache_json(tipo: str, chave: str, buscar):
+    arquivo = pasta_cache() / tipo / f"{hashlib.sha1(chave.encode()).hexdigest()}.json"
+    if arquivo.is_file():
+        try:
+            return json.loads(arquivo.read_text("utf-8"))
+        except (OSError, ValueError):
+            pass
+    dados = buscar()
+    arquivo.parent.mkdir(parents=True, exist_ok=True)
+    arquivo.write_text(json.dumps(dados), "utf-8")
+    return dados
+
+
+def _yt_chamar(funcao, *args, **kwargs):
+    with _trava_yt:  # uma conversa por vez com o YouTube (e sem metralhar)
+        ultimo = None
+        for tentativa in range(2):
+            try:
+                r = funcao(_cliente_yt(), *args, **kwargs)
+                time.sleep(0.25)
+                return r
+            except Exception as e:  # rede, mudança no site...
+                ultimo = e
+                time.sleep(1.0)
+        raise OSError(f"YouTube Music: {ultimo}")
+
+
+def _maior_capa(miniaturas: list[dict]) -> str:
+    if not miniaturas:
+        return ""
+    url = max(miniaturas, key=lambda m: m.get("width", 0)).get("url", "")
+    return re.sub(r"=w\d+-h\d+", "=w600-h600", url)
+
+
+def _buscar_youtube(titulo: str, artista: str, duracao: float) -> list[Sugestao]:
+    consulta = f"{artista} {titulo}".strip()
+    resultados = _cache_json(
+        "youtube", consulta,
+        lambda: _yt_chamar(lambda yt: yt.search(consulta, filter="songs", limit=10)))
+    saida = []
+    for pos, r in enumerate(resultados[:10]):
+        artistas = [a.get("name", "") for a in r.get("artists") or []
+                    if a.get("id") and a.get("name") and not _CONTAGEM.search(a.get("name", ""))]
+        if not artistas or not r.get("title"):
+            continue
+        nome_artista = ", ".join(artistas)
+        album = r.get("album") or {}
+        nota = _nota(r["title"], nome_artista, float(r.get("duration_seconds") or 0),
+                     max(0.5, 1.0 - 0.05 * pos), titulo, artista, duracao)
+        versao = f"{r['title']} {album.get('name', '')}".lower()
+        if any(p in versao for p in _ALTERNATIVAS) and not any(p in titulo.lower() for p in _ALTERNATIVAS):
+            nota -= 0.03
+        if re.search(r"remaster|deluxe|edição|edition|ao vivo|live", album.get("name", "") or "", re.IGNORECASE):
+            nota -= 0.01  # empate: prefere o álbum original
+        saida.append(Sugestao(
+            titulo=r["title"], artista=nome_artista, artista_album=artistas[0],
+            album=album.get("name", "") or "", ano=str(r.get("year") or ""),
+            id_album_yt=album.get("id", "") or "", capa_url=_maior_capa(r.get("thumbnails") or []),
+            nota=round(max(0.0, nota), 3), origem="internet", fonte="youtube"))
+    saida.sort(key=lambda x: x.nota, reverse=True)
+    return saida[:6]
+
+
+def completar_youtube(s: Sugestao) -> Sugestao:
+    """Busca o álbum no YouTube Music pra saber ano, número da faixa e a capa grande."""
+    if s.fonte != "youtube" or not s.id_album_yt:
+        return s
+    try:
+        album = _cache_json("youtube-album", s.id_album_yt,
+                            lambda: _yt_chamar(lambda yt: yt.get_album(s.id_album_yt)))
+    except Exception:
+        return s
+    if str(album.get("year") or "").isdigit():
+        s.ano = str(album["year"])
+    capa = _maior_capa(album.get("thumbnails") or [])
+    if capa:
+        s.capa_url = capa
+    artistas = [a.get("name", "") for a in album.get("artists") or [] if a.get("name")]
+    if artistas:
+        s.artista_album = artistas[0]
+    alvo = normalizar(s.titulo, True)
+    for i, faixa in enumerate(album.get("tracks") or []):
+        if normalizar(faixa.get("title", ""), True) == alvo:
+            numero = faixa.get("trackNumber") or (i + 1)
+            s.faixa = str(numero)
+            break
+    return s
 
 
 def identificar(info: InfoLocal, usar_internet: bool = True) -> Resultado:
@@ -349,7 +472,19 @@ def identificar(info: InfoLocal, usar_internet: bool = True) -> Resultado:
     erro_rede = ""
     pronto = False
     falhas = 0
-    for a, t in ordem[:3]:
+    # 1º YouTube Music: o nome e o álbum como aparecem no streaming
+    for a, t in ordem[:2]:
+        try:
+            achadas = _buscar_youtube(t, a, info.duracao)
+        except Exception as e:
+            erro_rede = str(e)
+            break
+        melhores.extend(achadas)
+        if achadas and achadas[0].nota >= 0.9:
+            pronto = True
+            break
+    # 2º MusicBrainz, como segunda opinião quando o YouTube não teve certeza
+    for a, t in ([] if pronto else ordem[:3]):
         base = f"recording:{_termos(t)}" + (f" AND artist:{_termos(a)}" if a else "")
         # 1º só lançamentos oficiais fora de coletâneas e shows (músicas famosas têm
         # centenas de gravações piratas ao vivo); se não achar, busca em tudo.
@@ -375,7 +510,8 @@ def identificar(info: InfoLocal, usar_internet: bool = True) -> Resultado:
                 break
         if pronto:
             break
-    melhores.sort(key=lambda s: s.nota, reverse=True)
+    # empate técnico (diferença pequena): fica a do YouTube Music
+    melhores.sort(key=lambda s: s.nota + (0.03 if s.fonte == "youtube" else 0), reverse=True)
     vistas_m, unicas_m = set(), []
     for s_ in melhores:  # as buscas se repetem: tira as opções iguais
         k = (normalizar(s_.artista), normalizar(s_.titulo, True), normalizar(s_.album, True))
@@ -389,6 +525,8 @@ def identificar(info: InfoLocal, usar_internet: bool = True) -> Resultado:
             return Resultado(CONFERIR, reserva, [reserva], "Sem conexão com a internet: usei o nome do arquivo.")
         return Resultado(NAO_ACHOU, None, [], "Sem conexão com a internet.")
 
+    if melhores and melhores[0].fonte == "youtube":
+        completar_youtube(melhores[0])
     if melhores and melhores[0].nota >= 0.9:
         return Resultado(CERTEZA, melhores[0], melhores[:6], "")
     if melhores and melhores[0].nota >= 0.7:
@@ -403,12 +541,23 @@ def identificar(info: InfoLocal, usar_internet: bool = True) -> Resultado:
 
 def baixar_capa(s: Sugestao) -> bytes | None:
     """Capa do álbum (500 px), com cache. None se não houver ou sem internet."""
+    pasta = pasta_cache() / "capas"
+    pasta.mkdir(parents=True, exist_ok=True)
+    if s.capa_url:
+        arq = pasta / f"yt-{hashlib.sha1(s.capa_url.encode()).hexdigest()}.jpg"
+        if arq.is_file():
+            return arq.read_bytes()
+        try:
+            dados = _baixar(s.capa_url, tempo=20)
+        except (urllib.error.URLError, OSError, TimeoutError):
+            dados = b""
+        if dados[:3] == b"\xff\xd8\xff" or dados[:8] == b"\x89PNG\r\n\x1a\n":
+            arq.write_bytes(dados)
+            return dados
     ids = [("release-group", s.id_grupo), ("release", s.id_lancamento)]
     ids = [(tipo, i) for tipo, i in ids if i]
     if not ids:
         return None
-    pasta = pasta_cache() / "capas"
-    pasta.mkdir(parents=True, exist_ok=True)
     for tipo, i in ids:
         arq = pasta / f"{i}.jpg"
         falta = pasta / f"{i}.sem"

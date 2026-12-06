@@ -87,6 +87,7 @@ jobs:
           --add-data "icones/lily_vinyl.svg;icones"
           --add-data "icones/lily_vinyl.png;icones"
           --collect-data certifi
+          --collect-data ytmusicapi
           --exclude-module tkinter
           main.py
       - name: Conferir se o .exe abre e lê áudio

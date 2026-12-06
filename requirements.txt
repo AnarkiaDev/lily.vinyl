@@ -1,3 +1,4 @@
 PyQt6>=6.5
 mutagen>=1.46
 certifi
+ytmusicapi>=1.8

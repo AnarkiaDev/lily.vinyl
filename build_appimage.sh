@@ -48,6 +48,7 @@ rm -rf "$APPDIR" "$BUILD_DIR/pyinstaller-dist" "$BUILD_DIR/pyinstaller-build"
     --paths "$PROJECT_DIR" \
     --exclude-module tkinter \
     --collect-data certifi \
+    --collect-data ytmusicapi \
     --add-data "$PROJECT_DIR/icones/lily_vinyl.svg:icones" \
     --add-data "$PROJECT_DIR/icones/lily_vinyl.png:icones" \
     "$PROJECT_DIR/main.py"
