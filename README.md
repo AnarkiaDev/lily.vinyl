@@ -43,6 +43,9 @@ Faz parte do ecossistema **Lily**, ao lado do lily.player, do lily.terminal_assi
 - A coleção numa estante de madeira, por álbum ou por artista, com busca.
 - Passou o mouse, o disco sai da capa e gira. Clicou, o álbum abre numa vitrola:
   o disco gira com a música e o braço anda conforme ela toca.
+- O som é só uma **prévia de até 20 segundos** (a partir de uns 30% da música, onde
+  costuma estar o refrão), pra você reconhecer a faixa. Acabou, para; não passa pra
+  próxima sozinha. Pra ouvir a música inteira, use o [lily.player](https://github.com/AnarkiaDev/lily.player).
 
 ## Segurança
 

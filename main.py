@@ -103,6 +103,20 @@ def listar_musicas(raiz: Path) -> list[Path]:
     return saida
 
 
+# O som aqui é só uma prévia, pra reconhecer a música: ouvir de verdade é no lily.player.
+PREVIA_MS = 20_000
+PREVIA_ONDE = 0.3          # começa a uns 30% da música (costuma ser o refrão, como nas lojas)
+SOBE_MS, DESCE_MS = 600, 1500  # volume entra e sai suave
+
+
+def janela_previa(duracao_ms: int) -> tuple[int, int]:
+    """(início, fim) da prévia em ms. Música curta toca inteira."""
+    if duracao_ms <= PREVIA_MS:
+        return 0, duracao_ms
+    inicio = int(min(duracao_ms * PREVIA_ONDE, duracao_ms - PREVIA_MS))
+    return inicio, inicio + PREVIA_MS
+
+
 def tempo(seg: float) -> str:
     seg = max(0, int(seg))
     return f"{seg // 60}:{seg % 60:02d}"
@@ -969,6 +983,8 @@ class AbaBiblioteca(QWidget):
         self.album: Album | None = None
         self.faixa_atual = -1
         self.album_tocando: Album | None = None
+        self.previa = (0, 0)        # (início, fim) da prévia da faixa atual, em ms
+        self._posicionar = False    # falta pular pro começo da prévia (assim que a música carregar)
 
         # --- estante
         pag_estante = QWidget()
@@ -1043,7 +1059,7 @@ class AbaBiblioteca(QWidget):
         direita.addSpacing(6)
         direita.addWidget(self.faixas, 1)
 
-        self.tocando = QLabel("Dê dois cliques numa faixa ou clique no disco pra tocar")
+        self.tocando = QLabel("Dê dois cliques numa faixa ou clique no disco pra ouvir uma prévia de 20 s")
         self.tocando.setObjectName("tocando")
         self.tocando.setWordWrap(True)
         controles = QHBoxLayout()
@@ -1107,7 +1123,7 @@ class AbaBiblioteca(QWidget):
             self.player = QMediaPlayer(self)
             self.player.setAudioOutput(self.saida)
             self.player.positionChanged.connect(self._posicao)
-            self.player.durationChanged.connect(lambda d: (self.posicao.setRange(0, d), self.t_total.setText(tempo(d / 1000))))
+            self.player.durationChanged.connect(self._duracao)
             self.player.playbackStateChanged.connect(self._estado)
             self.player.mediaStatusChanged.connect(self._status_midia)
             self.player.errorOccurred.connect(lambda _e, msg: self.tocando.setText(f"Não consegui tocar: {msg}"))
@@ -1196,10 +1212,15 @@ class AbaBiblioteca(QWidget):
         f = self.album.faixas[linha]
         capa = self.album.capa if self.album.capa is not None else capa_gerada(self.album.titulo, self.album.artista, 300)
         self.vitrola.definir_rotulo(capa)
+        self.previa, self._posicionar = (0, 0), True
+        self.saida.setVolume(0)  # mudo até chegar no começo da prévia
         self.player.setSource(QUrl.fromLocalFile(str(f.caminho)))
         self.player.play()
         self.faixas.setCurrentRow(linha)
-        self.tocando.setText(f"♪  {f.titulo or f.caminho.stem}" + (f"  —  {f.artista}" if f.artista else ""))
+        self.tocando.setText(f"♪  {f.titulo or f.caminho.stem}" + (f"  —  {f.artista}" if f.artista else "")
+                             + "   ·   prévia")
+        self.tocando.setToolTip("O lily.vinyl toca só uma prévia de até 20 s, pra você reconhecer a música.\n"
+                                "Pra ouvir inteira, use o lily.player.")
 
     def tocar_pausar(self):
         if self.player is None:
@@ -1207,8 +1228,11 @@ class AbaBiblioteca(QWidget):
         if self.album_tocando is not self.album or self.faixa_atual < 0:
             self.tocar(max(0, self.faixas.currentRow()))
             return
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+        estado = self.player.playbackState()
+        if estado == QMediaPlayer.PlaybackState.PlayingState:
             self.player.pause()
+        elif estado == QMediaPlayer.PlaybackState.StoppedState:
+            self.tocar(self.faixa_atual)  # a prévia acabou: ouve de novo
         else:
             self.player.play()
 
@@ -1217,8 +1241,8 @@ class AbaBiblioteca(QWidget):
             self.tocar(0)
             return
         alvo = self.faixa_atual + passo
-        if self.player and passo < 0 and self.player.position() > 3000:
-            self.player.setPosition(0)
+        if self.player and passo < 0 and self.player.position() - self.previa[0] > 3000:
+            self.player.setPosition(self.previa[0])  # volta pro começo da prévia
             return
         if 0 <= alvo < len(self.album_tocando.faixas):
             album = self.album
@@ -1238,26 +1262,62 @@ class AbaBiblioteca(QWidget):
         self.janela.mostrar_tocando(tocando)
 
     def _status_midia(self, status):
-        if status == QMediaPlayer.MediaStatus.EndOfMedia and self.album_tocando:
-            if self.faixa_atual + 1 < len(self.album_tocando.faixas):
-                self.pular(1)
-            else:
-                self.vitrola.definir_progresso(0)
+        # música mais curta que a prévia: acabou, para (não passa pra próxima sozinha)
+        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+            self._fim_da_previa()
+
+    def _duracao(self, d: int):
+        if d <= 0:
+            return
+        self.previa = janela_previa(d)
+        inicio, fim = self.previa
+        self.posicao.setRange(0, fim - inicio)
+        self.t_total.setText(tempo((fim - inicio) / 1000))
+        if not inicio:
+            self._posicionar = False  # música curta: toca do começo
+
+    def _fim_da_previa(self):
+        self._posicionar = False
+        self.player.stop()  # o braço volta pro descanso
+        self.vitrola.definir_progresso(0)
+        self.posicao.setValue(0)
+        self.t_atual.setText(tempo(0))
 
     def _posicao(self, ms: int):
+        inicio, fim = self.previa
+        if fim <= 0:
+            return  # a música ainda está carregando
+        if self._posicionar:
+            # pula pro começo da prévia só com a música já tocando (enquanto ela carrega,
+            # o player ignora o pulo) e repete até o pulo pegar
+            if ms >= inicio - 1000:
+                self._posicionar = False
+            else:
+                if (self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+                        and self.player.isSeekable()):
+                    self.player.setPosition(inicio)
+                return
+        if self.player.playbackState() != QMediaPlayer.PlaybackState.PlayingState:
+            return
+        if ms >= fim:
+            self._fim_da_previa()
+            return
+        rel = max(0, ms - inicio)
         if not self.posicao.isSliderDown():
-            self.posicao.setValue(ms)
-        self.t_atual.setText(tempo(ms / 1000))
-        d = self.player.duration() if self.player else 0
-        self.vitrola.definir_progresso(ms / d if d else 0)
+            self.posicao.setValue(rel)
+        self.t_atual.setText(tempo(rel / 1000))
+        self.vitrola.definir_progresso(rel / (fim - inicio))
+        # volume suave: sobe no começo e desce no fim da prévia
+        fator = max(0.0, min(1.0, rel / SOBE_MS, (fim - ms) / DESCE_MS))
+        self.saida.setVolume(self.volume.value() / 100 * fator)
 
     def _mover(self, ms: int):
         if self.player:
-            self.player.setPosition(ms)
+            self.player.setPosition(self.previa[0] + ms)
 
     def _volume(self, v: int):
         self.prefs["volume"] = v
-        if self.player:
+        if self.player and self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.saida.setVolume(v / 100)
 
     def _abrir_pasta(self):
