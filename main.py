@@ -16,7 +16,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PyQt6.QtCore import QPointF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
+from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QSize, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
                              QDialogButtonBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
@@ -42,6 +42,11 @@ NOME = "lily.vinyl"
 JA_ARRUMADA = "ja_arrumada"
 MANUAL = "manual"
 PROCURANDO = "procurando"
+VIDEO_OK = "video_ok"   # achei o vídeo e o arquivo já está igual a ele: nada a fazer
+# situações em que a música já está certa e não há o que arrumar
+PRONTAS = (JA_ARRUMADA, idf.MANTER, VIDEO_OK)
+# situações que pedem uma olhada sua
+OLHAR = (idf.CONFERIR, idf.NAO_ACHOU, idf.VIDEO)
 
 TEXTO_SITUACAO = {
     PROCURANDO: "Procurando…",
@@ -51,6 +56,8 @@ TEXTO_SITUACAO = {
     idf.NAO_ACHOU: "✕ Não achei",
     JA_ARRUMADA: "✓ Já arrumada",
     idf.MANTER: "✓ Mantida",
+    idf.VIDEO: "🎬 Achei em vídeo",
+    VIDEO_OK: "✓ Confirmada",
 }
 
 
@@ -118,10 +125,31 @@ def nome_artista_arquivo(s, padrao: str) -> str:
     return s.artista
 
 
+def capa_do_video(dados: bytes | None) -> bytes | None:
+    """A miniatura do vídeo é retangular: corta o meio em quadrado (600 px) pra virar capa."""
+    if not dados:
+        return None
+    img = QImage.fromData(dados)
+    if img.isNull():
+        return None
+    img = quadrado(img, min(600, img.width(), img.height()))
+    saida = QByteArray()
+    buf = QBuffer(saida)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    img.save(buf, "JPG", 90)
+    buf.close()
+    return bytes(saida)
+
+
+def _capa_internet(s) -> bytes | None:
+    dados = idf.baixar_capa(s)
+    return capa_do_video(dados) if s.fonte == "video" else dados
+
+
 def _completar_e_capa(s):
     """Em segundo plano: ano e nº da faixa (YouTube Music) e a capa."""
     s = idf.completar_youtube(s)
-    return s, idf.baixar_capa(s)
+    return s, _capa_internet(s)
 
 
 class FundoDelegate(QStyledItemDelegate):
@@ -161,7 +189,7 @@ class Procurador(QThread):
             if self.parar:
                 break
             res = idf.identificar(infos[i])
-            capa = idf.baixar_capa(res.escolhida) if res.escolhida and res.escolhida.origem == "internet" else None
+            capa = _capa_internet(res.escolhida) if res.escolhida and res.escolhida.origem == "internet" else None
             self.achada.emit(i, res, capa)
         self.terminou.emit()
 
@@ -602,7 +630,7 @@ class AbaArrumar(QWidget):
         if res.situacao == idf.MANTER:
             item["destino"] = item["info"].caminho  # fica como está
         elif self._ja_arrumada(item):
-            item["situacao"] = JA_ARRUMADA
+            item["situacao"] = self._pronta(item)
             item["marcado"] = False
         self._pintar_linha(i)
         feitos = sum(1 for x in self.itens if x["situacao"] != PROCURANDO)
@@ -615,18 +643,23 @@ class AbaArrumar(QWidget):
         n = len(self.itens)
         if n:
             certeza = sum(1 for x in self.itens if x["situacao"] in (idf.CERTEZA, MANUAL))
-            prontas = sum(1 for x in self.itens if x["situacao"] in (JA_ARRUMADA, idf.MANTER))
+            prontas = sum(1 for x in self.itens if x["situacao"] in PRONTAS)
             partes = []
             if certeza:
                 partes.append(f"{certeza} pra arrumar")
             if prontas:
                 partes.append(f"{prontas} já estão certas" if prontas > 1 else "1 já está certa")
-            conferir = sum(1 for x in self.itens if x["situacao"] in (idf.CONFERIR, idf.NAO_ACHOU))
+            conferir = sum(1 for x in self.itens if x["situacao"] in OLHAR)
             if conferir:
                 partes.append(f"{conferir} pra você olhar")
             texto = f"Pronto! {n} música{'s' if n > 1 else ''}: " + ", ".join(partes)
             self.rotulo_status.setText(texto + ".")
         self._atualizar_rodape()
+
+    @staticmethod
+    def _pronta(item: dict) -> str:
+        """Como chamar uma música que já está certa: confirmada no vídeo ou já arrumada."""
+        return VIDEO_OK if item["res"] is not None and item["res"].situacao == idf.VIDEO else JA_ARRUMADA
 
     def _ja_arrumada(self, item: dict) -> bool:
         s, info = item["escolha"], item["info"]
@@ -684,7 +717,7 @@ class AbaArrumar(QWidget):
         sit = item["situacao"]
         self.arvore.blockSignals(True)
         linha.setIcon(0, self._icone(item))
-        pode = sit not in (PROCURANDO, idf.NAO_ACHOU, JA_ARRUMADA, idf.MANTER)
+        pode = sit not in (PROCURANDO, idf.NAO_ACHOU) + PRONTAS
         flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
         if pode:
             flags |= Qt.ItemFlag.ItemIsUserCheckable
@@ -704,12 +737,17 @@ class AbaArrumar(QWidget):
         texto = TEXTO_SITUACAO[sit]
         linha.setText(3, texto)
         motivo = item["res"].motivo if item["res"] else ""
+        if sit == VIDEO_OK:
+            canal = item["escolha"].canal if item["escolha"] else ""
+            motivo = ("Não está no catálogo de músicas do YouTube Music, mas o vídeo"
+                      + (f" (canal {canal})" if canal else "") + " confirma o artista e o nome. Nada a mudar.")
         linha.setToolTip(3, motivo or texto)
         cor_sit = {idf.CERTEZA: c["sucesso"], MANUAL: c["sucesso"], JA_ARRUMADA: c["suave"], idf.MANTER: c["suave"],
-                   idf.CONFERIR: c["conferir_texto"], idf.NAO_ACHOU: c["perigo"]}.get(sit, c["suave"])
+                   VIDEO_OK: c["suave"], idf.CONFERIR: c["conferir_texto"], idf.VIDEO: c["conferir_texto"],
+                   idf.NAO_ACHOU: c["perigo"]}.get(sit, c["suave"])
         linha.setForeground(3, QColor(cor_sit))
         linha.setForeground(2, QColor(c["destaque"] if pode else c["suave"]))
-        fundo = QColor(c["conferir"]) if sit == idf.CONFERIR else QColor(0, 0, 0, 0)
+        fundo = QColor(c["conferir"]) if sit in (idf.CONFERIR, idf.VIDEO) else QColor(0, 0, 0, 0)
         for col in range(4):
             linha.setBackground(col, fundo)
         linha.setHidden(not self._passa_filtro(sit))
@@ -719,7 +757,9 @@ class AbaArrumar(QWidget):
         if self.filtro == "todas":
             return True
         if self.filtro == idf.CERTEZA:
-            return sit in (idf.CERTEZA, MANUAL, JA_ARRUMADA, idf.MANTER)
+            return sit in (idf.CERTEZA, MANUAL) + PRONTAS
+        if self.filtro == idf.CONFERIR:
+            return sit in (idf.CONFERIR, idf.VIDEO)
         return sit == self.filtro
 
     def _filtrar(self, chave: str):
@@ -737,8 +777,10 @@ class AbaArrumar(QWidget):
         for x in self.itens:
             s = x["situacao"]
             n["todas"] += 1
-            if s in (idf.CERTEZA, MANUAL, JA_ARRUMADA, idf.MANTER):
+            if s in (idf.CERTEZA, MANUAL) + PRONTAS:
                 n[idf.CERTEZA] += 1
+            elif s == idf.VIDEO:
+                n[idf.CONFERIR] += 1
             elif s in n:
                 n[s] += 1
         self.chips["todas"].setText(f"Todas · {n['todas']}")
@@ -770,7 +812,7 @@ class AbaArrumar(QWidget):
 
     def marcados(self) -> list[int]:
         return [i for i, x in enumerate(self.itens)
-                if x["marcado"] and x["escolha"] is not None and x["situacao"] not in (PROCURANDO, JA_ARRUMADA, idf.MANTER)]
+                if x["marcado"] and x["escolha"] is not None and x["situacao"] not in (PROCURANDO,) + PRONTAS]
 
     def _atualizar_rodape(self):
         n = len(self.marcados())
@@ -798,10 +840,11 @@ class AbaArrumar(QWidget):
             if item["situacao"] in (PROCURANDO, idf.MANTER):
                 continue
             self._calcular_destino(i)
-            if item["situacao"] == JA_ARRUMADA and not self._ja_arrumada(item):
+            pronta = item["situacao"] in (JA_ARRUMADA, VIDEO_OK)
+            if pronta and not self._ja_arrumada(item):
                 item["situacao"] = item["res"].situacao if item["res"] else idf.CERTEZA
-            elif item["situacao"] != JA_ARRUMADA and self._ja_arrumada(item):
-                item["situacao"], item["marcado"] = JA_ARRUMADA, False
+            elif not pronta and self._ja_arrumada(item):
+                item["situacao"], item["marcado"] = self._pronta(item), False
             self._pintar_linha(i)
         self._contar()
 
@@ -824,7 +867,7 @@ class AbaArrumar(QWidget):
         self._pintar_linha(i)
         self._contar()
         if s.origem == "internet":
-            t = Tarefa(idf.baixar_capa, s, com_progresso=False)
+            t = Tarefa(_capa_internet, s, com_progresso=False)
             t.pronto.connect(lambda dados, i=i, s=s: self._capa_manual(i, s, dados))
             t.finished.connect(t.deleteLater)
             self._t_capa = t
@@ -1430,6 +1473,8 @@ def main():
         print(TEXTO_SITUACAO.get(r.situacao, r.situacao), "|", r.escolhida.rotulo() if r.escolhida else "-", "|", r.motivo)
         if r.escolhida:
             capa = idf.baixar_capa(r.escolhida)
+            if r.escolhida.fonte == "video":
+                print("vídeo:", f"https://youtu.be/{r.escolhida.id_video}", "| canal:", r.escolhida.canal)
             print("capa:", f"{len(capa)} bytes" if capa else "não achei")
         return 0
     if "--versao" in sys.argv:

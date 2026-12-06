@@ -20,9 +20,17 @@ Faz parte do ecossistema **Lily**, ao lado do lily.player, do lily.terminal_assi
   [MusicBrainz](https://musicbrainz.org), uma base aberta de músicas
   (capas do [Cover Art Archive](https://coverartarchive.org)).
   Na correção, cada opção mostra de onde veio.
+- Música que não está no catálogo do YouTube Music (lançamento independente, música
+  que só existe em canal de fã) é procurada nos **vídeos do YouTube**, como último recurso.
+  O artista e o nome saem do título do vídeo, nunca do nome do canal; a duração tem que
+  bater (até 5 s) e react, edit, cover ou remix ficam de fora (a não ser que o seu arquivo
+  também seja). Do vídeo nunca vêm álbum nem ano, e a miniatura só vira capa se a música
+  não tiver nenhuma.
 - Você vê o **antes e depois** de cada uma:
   - ✓ **Achei**: bate com o arquivo; já vem marcada.
   - ⚠ **Conferir** (linha amarela): achou algo parecido; vem desmarcada pra você olhar.
+  - 🎬 **Achei em vídeo** (linha amarela): só achei o vídeo; vem desmarcada pra você olhar.
+  - ✓ **Confirmada**: o vídeo confirma o que já está no arquivo; nada a mudar.
   - ✕ **Não achei**: dê dois cliques pra preencher ou procurar de novo.
 - Dois cliques em qualquer música abrem a correção: outras opções encontradas,
   campos editáveis e uma nova busca com o que você digitar.
@@ -83,5 +91,5 @@ O som usa o próprio Qt (FFmpeg embutido), então não precisa de VLC instalado.
 ## Créditos
 
 Dados de músicas: YouTube Music (via ytmusicapi) e MusicBrainz (CC0).
-Capas: YouTube Music e Cover Art Archive.
+Capas: YouTube Music, miniaturas de vídeos do YouTube e Cover Art Archive.
 Feito por Anarkia.

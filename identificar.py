@@ -37,6 +37,7 @@ CERTEZA = "certeza"      # achou e bate com o arquivo
 CONFERIR = "conferir"    # achou algo, mas vale você olhar
 NAO_ACHOU = "nao_achou"  # não deu pra saber
 MANTER = "manter"        # o arquivo já diz o que é e a internet não tem nada melhor
+VIDEO = "video"          # não está no catálogo de músicas, mas achei o vídeo dela: você confere
 
 
 @dataclass
@@ -53,6 +54,8 @@ class Sugestao:
     origem: str = ""        # "internet", "arquivo" ou "manual"
     fonte: str = ""         # "youtube" ou "musicbrainz" (quando veio da internet)
     id_album_yt: str = ""   # álbum no YouTube Music (pra ano, nº da faixa e capa)
+    id_video: str = ""      # vídeo do YouTube (quando a música só existe como vídeo)
+    canal: str = ""         # quem subiu o vídeo (só pra mostrar; nunca vira artista)
     capa_url: str = ""
 
     def rotulo(self) -> str:
@@ -446,6 +449,120 @@ def completar_youtube(s: Sugestao) -> Sugestao:
     return s
 
 
+# ------------------------------------------------------------ vídeos do YouTube
+# Último recurso pra música que não está no catálogo de músicas (lançamento independente,
+# música que só existe em canal de fã). O vídeo só confirma artista e título e pode dar uma
+# capa; nunca dá álbum nem ano. O "artista" que o YouTube manda é o canal que subiu o vídeo:
+# o artista de verdade sai do título ("MC VV - Dedadão (prod.MC VV)").
+
+_NAO_E_A_MUSICA = re.compile(
+    r"\b(?:react|reacts|reacting|reação|reacao|reage|reagem|reagindo|edit|cover|remix|mashup|"
+    r"slowed|sped\s*up|nightcore|8d|ao vivo|live|karaok[eê]|instrumental|tutorial|"
+    r"como tocar|aula|parody|par[oó]dia|trailer|teaser|preview|prévia|previa|1\s*hora|1\s*hour)\b",
+    re.IGNORECASE)
+_SEP_VIDEO = (" - ", " – ", " — ", " | ")
+
+
+def _palavras_proibidas(texto: str) -> set[str]:
+    return {m.group(0).lower() for m in _NAO_E_A_MUSICA.finditer(texto or "")}
+
+
+def _partes_do_titulo(titulo_video: str) -> list[tuple[str, str]]:
+    """'MC VV - Dedadão (prod.MC VV)' -> [('MC VV', 'Dedadão'), ('Dedadão', 'MC VV')]."""
+    s = limpar_nome(titulo_video, tirar_numero=False)
+    for sep in _SEP_VIDEO:
+        if sep in s:
+            a, resto = s.split(sep, 1)
+            a = a.strip(" -")
+            inteiro = limpar_nome(resto, tirar_numero=False)       # 'Took Her To The O x Red Velvet - Day 1'
+            curto = limpar_nome(resto.split(sep)[0], tirar_numero=False)  # só até o próximo traço
+            saida = []
+            for t in dict.fromkeys((inteiro, curto)):
+                if a and t:
+                    saida += [(a, t), (t, a)]  # também 'título - artista'
+            return saida
+    return []
+
+
+def _mesmo_artista(a: str, b: str) -> float:
+    ca, cb = artistas(a), artistas(b)
+    if ca and cb and (ca <= cb or cb <= ca):
+        return 1.0
+    return parecido(a, b)
+
+
+def _buscar_video(titulo: str, artista: str, duracao: float, contexto: str) -> list[Sugestao]:
+    """
+    Procura o vídeo da música. Só aceita se o título do vídeo disser o mesmo artista e o
+    mesmo nome, a duração bater (até 5 s de diferença) e não for react, edit, cover, remix...
+    (a não ser que o seu arquivo também seja). 'contexto' é o nome/título do arquivo.
+    """
+    if not artista or not titulo:
+        return []
+    consulta = f"{artista} {titulo}".strip()
+    resultados = _cache_json(
+        "youtube-video", consulta,
+        lambda: _yt_chamar(lambda yt: yt.search(consulta, filter="videos", limit=10)))
+    permitidas = _palavras_proibidas(contexto)
+    saida = []
+    for pos, r in enumerate(resultados[:10]):
+        nome_video, id_video = r.get("title") or "", r.get("videoId") or ""
+        if not nome_video or not id_video:
+            continue
+        if _palavras_proibidas(nome_video) - permitidas:
+            continue  # react, edit, cover... que o seu arquivo não é
+        dur_v = float(r.get("duration_seconds") or 0)
+        if duracao and dur_v and abs(duracao - dur_v) > 5:
+            continue  # outra versão, ou outra música
+        canal = ", ".join(a.get("name", "") for a in r.get("artists") or [] if a.get("name"))
+        candidatos = _partes_do_titulo(nome_video)
+        if not candidatos and canal and _mesmo_artista(canal, artista) >= 0.9:
+            # o próprio artista subiu o vídeo e o título é só o nome da música
+            candidatos = [(canal, limpar_nome(nome_video, tirar_numero=False))]
+        melhor = None
+        for a_v, t_v in candidatos:
+            sim_a, sim_t = _mesmo_artista(a_v, artista), parecido(t_v, titulo)
+            if sim_a >= 0.85 and sim_t >= 0.85:
+                nota = 0.4 * sim_t + 0.4 * sim_a + (0.15 if duracao and dur_v else 0.0)
+                nota += 0.05 * max(0.0, 1.0 - 0.1 * pos)
+                if melhor is None or nota > melhor[0]:
+                    melhor = (nota, a_v, t_v)
+        if melhor is None:
+            continue
+        nota, a_v, t_v = melhor
+        saida.append(Sugestao(
+            titulo=t_v, artista=a_v, nota=round(min(nota, 0.89), 3), origem="internet", fonte="video",
+            id_video=id_video, canal=canal,
+            capa_url=f"https://i.ytimg.com/vi/{id_video}/maxresdefault.jpg"))
+    saida.sort(key=lambda x: x.nota, reverse=True)
+    return saida[:3]
+
+
+def tentar_video(info: InfoLocal, artista: str, titulo: str) -> Sugestao | None:
+    """O melhor vídeo pra música, já com a grafia e o álbum do seu arquivo. None se não achar."""
+    try:
+        achados = _buscar_video(titulo, artista, info.duracao, f"{info.caminho.stem} {info.titulo}")
+    except Exception:
+        return None  # sem internet ou o YouTube mudou: segue sem vídeo
+    if not achados:
+        return None
+    s = achados[0]
+    respeitar_arquivo(info, s)
+    # do vídeo só vêm artista, título e (se faltar) a capa: o resto fica como está no arquivo
+    s.album, s.ano, s.faixa = info.album, info.ano, info.faixa
+    s.artista_album = info.artista_album if info.album else ""
+    if info.tem_capa:
+        s.capa_url = ""  # a capa que você já tem fica
+    return s
+
+
+def _resultado_video(s: Sugestao, opcoes: list[Sugestao]) -> Resultado:
+    quem = f" (canal {s.canal})" if s.canal else ""
+    return Resultado(VIDEO, s, [s] + [o for o in opcoes if o is not s][:5],
+                     f"Não está no catálogo de músicas do YouTube Music, mas achei o vídeo{quem}. "
+                     "Do vídeo só vêm o artista, o nome e a capa (se faltar). Confira se é essa.")
+
+
 _JUNCOES = re.compile(r"\s*(?:,|&|;|/|\+| e | and | x | vs\.? | feat\.?| ft\.?| part\.?| com )\s*", re.IGNORECASE)
 
 
@@ -548,6 +665,9 @@ def identificar(info: InfoLocal, usar_internet: bool = True) -> Resultado:
         # lançamento independente). Melhor deixar como está do que chutar pelo MusicBrainz.
         proprio = Sugestao(titulo=info.titulo, artista=info.artista, artista_album=info.artista_album,
                            album=info.album, ano=info.ano, faixa=info.faixa, nota=0.9, origem="arquivo")
+        video = tentar_video(info, art_tag, limpar_nome(tit_tag, False) or tit_tag) if not erro_rede else None
+        if video:
+            return _resultado_video(video, [proprio] + melhores)
         return Resultado(MANTER, proprio, [proprio] + melhores[:5],
                          "Não está no YouTube Music. O arquivo já tem nome e informações: fica como está.")
     for a, t in ([] if pronto else ordem[:2]):
@@ -604,6 +724,9 @@ def identificar(info: InfoLocal, usar_internet: bool = True) -> Resultado:
     if melhores and melhores[0].nota >= 0.7:
         return Resultado(CONFERIR, melhores[0], melhores[:6], "Achei uma música parecida. Confira se é essa.")
     if reserva:
+        video = tentar_video(info, reserva.artista, reserva.titulo)
+        if video:
+            return _resultado_video(video, [reserva] + melhores)
         opcoes = [reserva] + melhores[:5]
         return Resultado(CONFERIR, reserva, opcoes, "Não achei na internet: usei o nome do arquivo.")
     return Resultado(NAO_ACHOU, None, melhores[:6], "Não consegui descobrir. Dê dois cliques pra preencher.")
@@ -615,6 +738,20 @@ def baixar_capa(s: Sugestao) -> bytes | None:
     """Capa do álbum (500 px), com cache. None se não houver ou sem internet."""
     pasta = pasta_cache() / "capas"
     pasta.mkdir(parents=True, exist_ok=True)
+    if s.fonte == "video" and s.capa_url:
+        for tamanho in ("maxresdefault", "mqdefault"):
+            url = f"https://i.ytimg.com/vi/{s.id_video}/{tamanho}.jpg"
+            arq = pasta / f"video-{s.id_video}-{tamanho}.jpg"
+            if arq.is_file():
+                return arq.read_bytes()
+            try:
+                dados = _baixar(url, tempo=20)
+            except (urllib.error.URLError, OSError, TimeoutError):
+                continue
+            if dados[:3] == b"\xff\xd8\xff":
+                arq.write_bytes(dados)
+                return dados
+        return None
     if s.capa_url:
         arq = pasta / f"yt-{hashlib.sha1(s.capa_url.encode()).hexdigest()}.jpg"
         if arq.is_file():
