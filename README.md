@@ -96,3 +96,9 @@ O som usa o próprio Qt (FFmpeg embutido), então não precisa de VLC instalado.
 Dados de músicas: YouTube Music (via ytmusicapi) e MusicBrainz (CC0).
 Capas: YouTube Music, miniaturas de vídeos do YouTube e Cover Art Archive.
 Feito por Anarkia.
+
+## Licença
+
+[GPL-3.0](LICENSE). Você pode usar, estudar, mudar e redistribuir o lily.vinyl, desde que
+o que você distribuir continue com o código aberto sob a mesma licença.
+
