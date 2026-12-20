@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboB
                              QWidget)
 
 import etiquetas
+from apoio import URL_APOIO
 import identificar as idf
 import organizar as org
 import temas
@@ -966,7 +967,10 @@ class AbaArrumar(QWidget):
             if len(erros) > 8:
                 msg += f"\n… e mais {len(erros) - 8}"
             QMessageBox.warning(self, NOME, msg)
-        self.status.emit(msg.split("\n")[0])
+        linha = msg.split("\n")[0]
+        if titulo == "Arrumando" and feitos > 0:
+            linha += " Se ajudou, me paga um café →"
+        self.status.emit(linha)
         self.tarefa = None
         if self.raiz:
             self.abrir(self.raiz)
@@ -1370,6 +1374,13 @@ class Janela(QMainWindow):
         self.abas.addTab(self.biblioteca, "Biblioteca")
         self.arrumar.arrumou.connect(lambda: self.biblioteca.carregar(self.arrumar.raiz))
         self.arrumar.status.connect(lambda t: self.statusBar().showMessage(t, 8000))
+
+        # Link fixo e discreto de apoio, no canto da barra de status.
+        apoio = QLabel(f'<a href="{URL_APOIO}">☕ Apoiar o Lily</a>')
+        apoio.setObjectName("suave")
+        apoio.setOpenExternalLinks(True)
+        apoio.setToolTip("O Lily é grátis e feito por uma pessoa só")
+        self.statusBar().addPermanentWidget(apoio)
 
         central = QWidget()
         caixa = QVBoxLayout(central)
